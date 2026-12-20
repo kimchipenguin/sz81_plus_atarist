@@ -296,20 +296,52 @@ static void paint_icon(const GRECT *work, const GRECT *area) {
 	vs_clip(vh, 0, pxy);
 }
 
+/* One copy of the part r of the picture from zoomed, in two pens */
+static void copy_part(const GRECT *r, const GRECT *work, short mode, short ink,
+		short paper, MFDB *src, MFDB *screen) {
+	short pen[2], pxy[8];
+
+	pxy[0] = r->g_x - work->g_x; pxy[1] = r->g_y - work->g_y;
+	pxy[2] = pxy[0] + r->g_w - 1; pxy[3] = pxy[1] + r->g_h - 1;
+	pxy[4] = r->g_x; pxy[5] = r->g_y;
+	pxy[6] = r->g_x + r->g_w - 1; pxy[7] = r->g_y + r->g_h - 1;
+	pen[0] = ink;
+	pen[1] = paper;
+	vrt_cpyfm(vh, mode, pxy, src, screen, pen);
+}
+
 /* The part r of the screen, which the Chroma picture covers from work's
  * corner on, from shown and shown_col: the VDI copies one colour at a time
  * from a bitmap of that colour's pixels, made in zoomed. Two colours go in
- * the first copy, the others on top of it */
+ * the first copy, the others on top of it, each only over the rows it is
+ * in. Rows with one colour byte (mostly all of them) need no such bitmap:
+ * the picture itself is it */
 static void paint_chroma(const GRECT *r, const GRECT *work, MFDB *src, MFDB *screen) {
 	static unsigned char mask[1024];
+	static unsigned short seen[1024];	/* each row's colours */
 	long used[16];
 	int y0 = (r->g_y - work->g_y) / pic_scale;
 	int y1 = (r->g_y + r->g_h - work->g_y + pic_scale - 1) / pic_scale;
 	int n = pic_w / 8, y, c, i, first = -1, second = -1;
 
+	int uniform = -1;
+
+	if (y1 > 1024) y1 = 1024;
+	if (y0 < y1) uniform = chroma_uniform(shown_col + (long)y0 * pic_stride, n);
+	for (y = y0 + 1; y < y1 && uniform >= 0; y++)
+		if (chroma_uniform(shown_col + (long)y * pic_stride, n) != uniform)
+			uniform = -1;
+	if (uniform >= 0) {
+		for (y = y0; y < y1; y++)
+			zoom_row(shown + (long)y * pic_stride, y);
+		copy_part(r, work, MD_REPLACE, chroma_pens[uniform & 15],
+			chroma_pens[uniform >> 4], src, screen);
+		return;
+	}
 	memset(used, 0, sizeof(used));
 	for (y = y0; y < y1; y++)
-		chroma_scan(shown + (long)y * pic_stride, shown_col + (long)y * pic_stride, n, used);
+		seen[y] = chroma_scan(shown + (long)y * pic_stride,
+			shown_col + (long)y * pic_stride, n, used);
 	/* the two colours with the most bytes first */
 	for (c = 0; c < 16; c++) {
 		if (!used[c]) continue;
@@ -321,35 +353,37 @@ static void paint_chroma(const GRECT *r, const GRECT *work, MFDB *src, MFDB *scr
 		}
 	}
 	for (i = -1; i < 16; i++) {
-		short pen[2], pxy[8];
-		int top = -1, bottom = 0;
+		int top, bottom;
 		GRECT part, rows;
 
 		/* -1: the second colour on a ground of the first */
 		c = i < 0 ? (second >= 0 ? second : first) : i;
 		if (c < 0 || !used[c] || (i >= 0 && (i == first || i == second))) continue;
-		for (y = y0; y < y1; y++) {
-			if (chroma_mask(shown + (long)y * pic_stride,
-					shown_col + (long)y * pic_stride, n, c, mask)) {
-				if (top < 0) top = y;
-				bottom = y + 1;
-			}
+		/* the rows to copy: all for the first copy, else those from
+		 * the first to the last with this colour */
+		top = y0;
+		bottom = y1;
+		if (i >= 0) {
+			while (!(seen[top] & 1U << c)) top++;
+			while (!(seen[bottom - 1] & 1U << c)) bottom--;
+		}
+		for (y = top; y < bottom; y++) {
+			if (seen[y] & 1U << c)
+				chroma_mask(shown + (long)y * pic_stride,
+					shown_col + (long)y * pic_stride, n, c, mask);
+			else
+				memset(mask, 0, n);
 			zoom_row(mask, y);
 		}
 		part = *r;
-		if (i >= 0) {		/* only the rows with this colour */
+		if (i >= 0) {
 			rows.g_x = r->g_x; rows.g_w = r->g_w;
 			rows.g_y = work->g_y + top * pic_scale;
 			rows.g_h = (bottom - top) * pic_scale;
-			if (top < 0 || !clip(&part, &rows)) continue;
+			if (!clip(&part, &rows)) continue;
 		}
-		pxy[0] = part.g_x - work->g_x; pxy[1] = part.g_y - work->g_y;
-		pxy[2] = pxy[0] + part.g_w - 1; pxy[3] = pxy[1] + part.g_h - 1;
-		pxy[4] = part.g_x; pxy[5] = part.g_y;
-		pxy[6] = part.g_x + part.g_w - 1; pxy[7] = part.g_y + part.g_h - 1;
-		pen[0] = chroma_pens[c];
-		pen[1] = chroma_pens[first];
-		vrt_cpyfm(vh, i < 0 ? MD_REPLACE : MD_TRANS, pxy, src, screen, pen);
+		copy_part(&part, work, i < 0 ? MD_REPLACE : MD_TRANS, chroma_pens[c],
+			chroma_pens[first], src, screen);
 	}
 }
 

@@ -35,7 +35,9 @@ static void type_load(long fr)
  *   udg     QS UDG RAM (a pattern) on
  *   chr128  CHR$128 with I = 21h, tables in LowRAM at 2000h
  *   wrx     WRX with I = 40h (the display reads RAM from 4000h by R)
- *   chroma  Chroma 81, colours from C000h by character code */
+ *   chroma  Chroma 81, colours from C000h by character code
+ *   chroma  with "attr" in the name: colours from the attribute file
+ * the names combine: chroma-attr-wrx */
 static const char *dmode;
 extern unsigned char *udg_mem(void);
 
@@ -58,23 +60,26 @@ static void switch_display(void)
 {
 	int n;
 
-	if (!strcmp(dmode, "udg")) {
+	if (strstr(dmode, "udg")) {
 		for (n = 0; n < 1024; n++)
 			udg_mem()[0x8400 + n] = (unsigned char)(n * 37 + (n >> 3));
 		UDGEnabled = 1;
-	} else if (!strcmp(dmode, "chr128")) {
+	}
+	if (strstr(dmode, "chr128")) {
 		for (n = 0; n < 1024; n++)
 			mem[0x2000 + n] = (unsigned char)(n * 53 + 7);
 		LowRAM = 1;
 		chr128 = 1;
 		i = 0x21;
-	} else if (!strcmp(dmode, "wrx")) {
+	}
+	if (strstr(dmode, "wrx")) {
 		useWRX = 1;
 		i = 0x40;
-	} else if (!strcmp(dmode, "chroma")) {
+	}
+	if (strstr(dmode, "chroma")) {
 		for (n = 0; n < 1024; n++)
 			mem[0xc000 + n] = (unsigned char)(n * 29 + 3);
-		chromamode = 0x20;
+		chromamode = strstr(dmode, "attr") ? 0x30 : 0x20;
 	}
 }
 

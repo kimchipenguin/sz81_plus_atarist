@@ -6,7 +6,7 @@
  * to a real ZX81/ZX80 (50 frames per second).  The final screen bitmap
  * is written to BENCH.PBM so the emulation can be checked visually.
  *
- * usage: bench [frames] [zx80 | file.p [udg|chr128|wrx|chroma]]
+ * usage: bench [frames] [zx80 | file.p [udg|chr128|wrx|chroma[-attr]...]]
  *
  * With a .p file the keys type LOAD "" from frame 200 and RUN from frame
  * 300, a display mode switches on at frame 400 (see testprog.c); the time
@@ -100,6 +100,25 @@ int main(int argc, char *argv[])
 {
 	clock_t t1;
 	long hundredths;
+	static char line[80], *av[6];
+	FILE *fa;
+
+	/* under Hatari --auto: arguments from BENCH.ARG, output to BENCH.LOG */
+	if (argc < 2 && (fa = fopen("BENCH.ARG", "r")) != NULL) {
+		argc = 0;
+		av[argc++] = "bench";
+		if (fgets(line, sizeof line, fa)) {
+			char *t = strtok(line, " \r\n");
+			while (t && argc < 6) {
+				av[argc++] = t;
+				t = strtok(NULL, " \r\n");
+			}
+		}
+		fclose(fa);
+		argv = av;
+		freopen("BENCH.LOG", "w", stdout);
+		setvbuf(stdout, NULL, _IONBF, 0);
+	}
 
 	if (argc > 1)
 		frames_wanted = atol(argv[1]);
@@ -142,5 +161,6 @@ int main(int argc, char *argv[])
 	printf("speed: %ld.%ld%% of real time\n",
 		frames_done * 200 / hundredths, frames_done * 2000 / hundredths % 10);
 	dump_screen("bench.pbm");
+	printf("done\n");
 	return 0;
 }

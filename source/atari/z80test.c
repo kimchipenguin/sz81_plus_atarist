@@ -7,7 +7,7 @@
  * prints hashes of the whole machine and the screen (compare two runs).
  *
  * usage: z80test [states per op] [ramsize]
- *        z80test frames <n> <c|asm> [file.p [udg|chr128|wrx|chroma]]
+ *        z80test frames <n> <c|asm> [file.p [udg|chr128|wrx|chroma[-attr]...]]
  *
  * Under Hatari --auto (no command line) the arguments come from
  * Z80TEST.ARG and the output goes to Z80TEST.LOG, ending with "done".

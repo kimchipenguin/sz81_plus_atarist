@@ -430,8 +430,6 @@ z_highpc:
 z_dispnop:
 	cmp.w	#0xc000,%d0
 	bcs	z_disp1
-	tst.l	_chromamode
-	bne	z_disp1
 	bsr	z_burst_n
 	tst.w	%d0
 	beq	z_disp1
@@ -533,6 +531,8 @@ z_dispnop:
 	move.l	_scrnbmp_new,%a4
 	adda.l	%d0,%a4
 3:	lea	-0x8000(%a0),%a3	| op at mem + (pc & 7FFFh)
+	tst.l	_chromamode
+	bne	z_chroma
 	tst.w	z_binv
 	bmi	z_wburst
 z_burst:
@@ -622,13 +622,103 @@ z_burst_done:
 	move.l	%d1,_z_lastts
 	bra	z_top
 
+| Chroma: the pictures are byte aligned (a4 pixels, a2 colours, no
+| shifting), and each byte's colour comes from mem[pc] (attribute file,
+| mode bit 4; d3 != 0) or from the table at C000h, by character code
+| (a1 = the table + rowcounter)
+z_chroma:
+	movem.l	%a1-%a2,-(%sp)
+	move.l	_asm_chroma_new,%a2
+	suba.l	_scrnbmp_new,%a2
+	adda.l	%a4,%a2
+	move.w	_chromamode+2,%d3
+	and.w	#0x10,%d3
+	move.l	%a5,%a1
+	adda.l	_rowcounter,%a1
+	adda.l	#0xc000,%a1
+	tst.w	z_binv
+	bmi	z_cwburst
+
+	| d2 = op, a3 just past it; leaves d0 = (op & 3Fh) * 8
+	.macro	z_colour
+	moveq	#0x3f,%d0
+	and.b	%d2,%d0
+	lsl.w	#3,%d0
+	tst.w	%d3
+	bne.s	.Lattr\@
+	tst.b	%d2
+	bmi.s	.Linv\@
+	move.b	(%a1,%d0.w),(%a2)+
+	bra.s	.Lcol\@
+.Linv\@:
+	add.w	#0x200,%d0
+	move.b	(%a1,%d0.w),(%a2)+
+	sub.w	#0x200,%d0
+	bra.s	.Lcol\@
+.Lattr\@:
+	move.b	0x7fff(%a3),(%a2)+	| mem[pc]
+.Lcol\@:
+	.endm
+
+z_cburst:
+	move.b	(%a3),%d2
+	btst	#6,%d2
+	bne	z_cburst_end
+	addq.l	#1,%a3
+	tst.w	%d4
+	beq.s	1f
+	subq.w	#1,%d4
+	bra.s	3f
+1:	tst.w	%d5
+	beq.s	3f
+	subq.w	#1,%d5
+	z_colour
+	tst.b	%d2
+	bpl.s	5f
+	add.w	%d7,%d0
+	move.b	(%a6,%d0.w),%d0
+	not.b	%d0
+	move.b	%d0,(%a4)+
+	bra.s	3f
+5:	move.b	(%a6,%d0.w),(%a4)+
+3:	subq.w	#1,%d1
+	bne.s	z_cburst
+	bra.s	z_cburst_end
+
+z_cwburst:
+	move.b	(%a3),%d2
+	btst	#6,%d2
+	bne.s	z_cburst_end
+	addq.l	#1,%a3
+	tst.w	%d4
+	beq.s	1f
+	subq.w	#1,%d4
+	bra.s	3f
+1:	tst.w	%d5
+	beq.s	3f
+	subq.w	#1,%d5
+	z_colour
+	moveq	#0x7f,%d0
+	and.w	%d7,%d0
+	move.b	(%a6,%d0.w),%d0
+	tst.b	%d2
+	bpl.s	2f
+	not.b	%d0
+2:	move.b	%d0,(%a4)+
+3:	addq.w	#1,%d7
+	subq.w	#1,%d1
+	bne.s	z_cwburst
+z_cburst_end:
+	movem.l	(%sp)+,%a1-%a2
+	bra	z_burst_end
+
 | HALT above 7FFFh (end of a display line): repeats until the interrupt
 | or the next ULA event, in one step
 z_halt:
 	bsr	z_burst_n
 	tst.w	%d0
 	beq	z_hexec
-	bra.s	z_burst_done		| PC stays on the HALT
+	bra	z_burst_done		| PC stays on the HALT
 
 | How many 4 tstate steps may follow from here with nothing but counters
 | changing (and the first may be taken at once)? d0.w = that many (0: none

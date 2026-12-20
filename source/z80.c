@@ -771,6 +771,8 @@ void asm_display(void)
   zx81_display();
 }
 
+unsigned char *const asm_chroma_new = scrnbmpc_new_base + DISPLAY_PADDING;
+
 /* for the TV's new line in asm */
 uint16_t *asm_stride_bit = &disp.stride_bit;
 
