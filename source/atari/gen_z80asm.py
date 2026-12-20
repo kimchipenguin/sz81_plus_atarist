@@ -251,11 +251,34 @@ def r8(idx, mode):
 # ---- memory
 
 
+_mlab = [0]
+
+
+def fetch_m(dst):
+    """dst.b = the byte at PC, PC += 1: as fetchm(), an opcode (M1) byte or
+    a displacement; at C000h and above it comes from 8000h lower. Clobbers
+    dst (a data register); only its low byte is the result"""
+    _mlab[0] += 1
+    n = _mlab[0]
+    ins('moveq #0,%s' % dst)
+    ins('move.w %%a0,%s' % dst)
+    ins('bpl.s .Lfm%da' % n)
+    ins('cmp.w #0xc000,%s' % dst)
+    ins('bcs.s .Lfm%da' % n)
+    ins('and.w #0x7fff,%s' % dst)
+    ins('move.b (%%a5,%s.l),%s' % (dst, dst))
+    ins('addq.l #1,%a0')
+    ins('bra.s .Lfm%db' % n)
+    emit('.Lfm%da:' % n)
+    ins('move.b (%%a0)+,%s' % dst)
+    emit('.Lfm%db:' % n)
+
+
 def ix_addr(mode, dst='%d0'):
     """dst = IX/IY + the displacement byte at PC (zero-extended word)"""
     ins('moveq #0,%s' % dst)
     ins('move.w _%s,%s' % (mode.lower(), dst))
-    ins('move.b (%a0)+,%d1')
+    fetch_m('%d1')
     ins('ext.w %d1')
     ins('add.w %%d1,%s' % dst)
 
@@ -1491,8 +1514,8 @@ def prefix_dispatch(tab, rinc=True):
     """dispatch on the next byte through the table tab (right after this)"""
     if rinc:
         ins('add.w #0x100,%d6')
-    ins('moveq #0,%d0')
-    ins('move.b (%a0)+,%d0')
+    fetch_m('%d0')
+    ins('and.w #0xff,%d0')
     ins('add.w %d0,%d0')
     ins('move.w %s(%%pc,%%d0.w),%%d0' % tab)
     ins('jmp %s(%%pc,%%d0.w)' % tab)

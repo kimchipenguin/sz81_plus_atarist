@@ -397,6 +397,9 @@ z_fetch:
 	move.l	%d2,%d0
 3:	move.w	%d0,%a2
 z_go:
+#ifdef Z80ASM_NOFAST
+	move.w	#0x8000,%a2
+#endif
 	move.l	_z_lastts,%d1
 	add.w	#0x100,%d6
 	moveq	#0,%d0
@@ -725,6 +728,9 @@ z_halt:
 | or unsure), a2 = the counter limit. Keeps d2.
 z_burst_n:
 	moveq	#0,%d0
+#ifdef Z80ASM_NOBURST
+	rts
+#endif
 #ifdef Z80ASM_STEP
 	tst.b	z_step
 	bne	9f

@@ -5,6 +5,7 @@
  * shift+P twice, NEWLINE), load_file() reads the file into RAM as sz81
  * does, then from frame 300 RUN NEWLINE; 6 frames down, 6 up each key */
 static const char *pfile;
+static const char *dmode;
 extern unsigned char keyports[9];
 
 static void type_load(long fr)
@@ -18,6 +19,8 @@ static void type_load(long fr)
 
 	for (i = 0; i < 9; i++)
 		keyports[i] = 0xff;
+	if (dmode && strstr(dmode, "key1") && fr >= 500 && fr < 512)
+		keyports[3] &= ~0x01;		/* the 1 key */
 	if (fr >= 300)
 		fr -= 100 - 4 * 12;
 	if (fr < 200 || (fr - 200) % 12 >= 6)
@@ -38,7 +41,6 @@ static void type_load(long fr)
  *   chroma  Chroma 81, colours from C000h by character code
  *   chroma  with "attr" in the name: colours from the attribute file
  * the names combine: chroma-attr-wrx */
-static const char *dmode;
 extern unsigned char *udg_mem(void);
 
 static bool udg0, lowram0, chr1280, wrx0;
@@ -79,7 +81,11 @@ static void switch_display(void)
 	if (strstr(dmode, "chroma")) {
 		for (n = 0; n < 1024; n++)
 			mem[0xc000 + n] = (unsigned char)(n * 29 + 3);
-		chromamode = strstr(dmode, "attr") ? 0x30 : 0x20;
+		if (strstr(dmode, "out")) {	/* as a program does: OUT 7FEFh */
+			emulator.ramsize = 56;
+			out(0x7f, 0xef, strstr(dmode, "attr") ? 0x30 : 0x20);
+		} else
+			chromamode = strstr(dmode, "attr") ? 0x30 : 0x20;
 	}
 }
 

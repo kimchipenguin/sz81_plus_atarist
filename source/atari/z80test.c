@@ -46,10 +46,23 @@ void update_scrn(void) { }
 
 #include "testprog.c"
 
+static int trace;
+static unsigned long machine_hash(void);
+
 void check_events(void)
 {
 	if (++frames_done >= frames_wanted)
 		interrupted = INTERRUPT_EMULATOR_EXIT;
+	if (trace && frames_done > frames_wanted - 16)
+		printf("%4ld machine %08lx pc %04x bc %02x%02x ry %d row %d hc %d t %lu\n", frames_done,
+			machine_hash(), pc, b, c, RasterY, rowcounter, hsync_counter, tstates);
+	if (trace && frames_done >= frames_wanted - 8 && frames_done <= frames_wanted - 6) {
+		int q;
+		printf("   af %02x%02x bc %02x%02x de %02x%02x hl %02x%02x sp %04x ix %04x iy %04x i %02x code",
+			a, f, b, c, d, e, h, l, sp, ix, iy, i);
+		for (q = 0; q < 12; q++) printf(" %02x", mem[(pc + q) & 0x7fff]);
+		printf(" stk %02x%02x %02x%02x\n", mem[sp + 1], mem[sp], mem[sp + 3], mem[sp + 2]);
+	}
 	if (pfile)
 		type_load(frames_done);
 	if (dmode && frames_done == 400)
@@ -326,8 +339,37 @@ int main(int argc, char *argv[])
 			pfile = argv[4];
 		if (argc > 5)
 			dmode = argv[5];
+		if (dmode && strstr(dmode, "ram56"))
+			emulator.ramsize = 56;
 		save_display();
 
+		if (dmode && strstr(dmode, "stepcmp")) {
+			unsigned long mh, sh;
+			long n;
+
+			run_frames(nf, 1, &mh, &sh);
+			for (n = 0; n < 30000; n++) {
+				unsigned char op0 = mem[pc & 0x7fff];
+
+				if ((pc & 0x8000) && !(op0 & 0x40)) {	/* shown, a NOP */
+					pc++; radjust++; tstates += 4;
+					continue;
+				}
+				printf("%04x %02x%02x %02x%02x %02x%02x %02x%02x %04x %04x %04x %02x %lu\n", pc, a, f, b, c, d, e, h, l, sp, ix, iy, radjust, tstates);
+				LastInstruction = 0;
+				if (core_c) z80_c_step(); else z80_asm_step();
+			}
+			printf("done\n");
+			return 0;
+		}
+		if (dmode && strstr(dmode, "trace")) {
+			unsigned long mh, sh;
+
+			trace = 1;
+			run_frames(nf, core_c, &mh, &sh);
+			printf("done\n");
+			return 0;
+		}
 		for (step = nf / 5; step <= nf; step += nf / 5) {
 			run_frames(step, core_c, &mh, &sh);
 			printf("%5ld frames %s: machine %08lx screen %08lx\n", step,
