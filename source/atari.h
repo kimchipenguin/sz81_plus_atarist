@@ -12,5 +12,6 @@ int atari_sstate_dialog(int mode);
 void atari_idle(int ms);
 void atari_palette_load(const char *program);
 void atari_gem_exit(void);
+void atari_dhst(const char *path);
 
 #endif

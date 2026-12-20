@@ -2416,6 +2416,160 @@ static void menu_hide(void) {
 	}
 }
 
+/***************************************************************************
+ * Drag & drop and DHST                                                    *
+ ***************************************************************************/
+/* A program dropped on sz81 (AP_DRAGDROP, MiNT and MagiC) is loaded as the
+ * Load program menu item does, from atari_poll(). Programs that are loaded
+ * are announced to the desktop's document history (DHST) */
+
+#define DHST_ADD 0xDADD
+#define DHST_ACK 0xDADE
+
+typedef struct {
+	char *appname, *apppath, *docname, *docpath;
+} DHSTINFO;
+
+static char drop_path[260];		/* a dropped file waiting for atari_poll */
+static int drop_pending;
+
+/* The first file name of a command line; names with blanks come in quotes,
+ * '' inside them is one quote */
+static void first_name(const char *cmd, char *out, int max) {
+	int n = 0;
+	char q = 0;
+
+	while (*cmd == ' ') cmd++;
+	if (*cmd == '\'' || *cmd == '"') q = *cmd++;
+	while (*cmd && n < max - 1) {
+		if (q && *cmd == q) {
+			if (cmd[1] != q) break;
+			cmd++;
+		} else if (!q && *cmd == ' ') {
+			break;
+		}
+		out[n++] = *cmd++;
+	}
+	out[n] = 0;
+}
+
+/* AP_DRAGDROP: msg[7] names the pipe. We take ARGS, file names as in a
+ * command line, and keep the first */
+static void drag_drop(const short *msg) {
+	static char exts[DD_EXTSIZE] = "ARGS";
+	static char data[1024];
+	char name[DD_NAMEMAX], ext[5];
+	long size;
+	int fd;
+
+	if ((fd = dd_open(msg[7], exts)) < 0) return;
+	for (;;) {
+		if (!dd_rtry(fd, name, ext, &size)) break;
+		if (!strncmp(ext, "ARGS", 4) && size > 0 && size < (long)sizeof(data)) {
+			if (!dd_reply(fd, DD_OK)) return;	/* it closed the pipe */
+			if (Fread(fd, size, data) != size) break;
+			data[size] = 0;
+			dd_close(fd);
+			first_name(data, drop_path, sizeof(drop_path));
+			drop_pending = drop_path[0] != 0;
+			return;
+		}
+		if (!dd_reply(fd, DD_EXT)) return;
+	}
+	dd_close(fd);
+}
+
+/* Loads a dropped program, path as the desktop wrote it */
+static void open_dropped(const char *path) {
+	static char unx[260];
+	const char *e = strrchr(path, '.');
+	int zx80_file = e && (!strcasecmp(e, ".o") || !strcasecmp(e, ".80"));
+	char *p;
+
+	if (!e || !(zx80_file || !strcasecmp(e, ".p") || !strcasecmp(e, ".81") ||
+			!strcasecmp(e, ".p81"))) {
+		nv_alert("[1][That is not a ZX80 or ZX81|program (.O, .80, .P, .81, .P81).][ OK ]");
+		return;
+	}
+	if (zx80_file != (*emulator.model == MODEL_ZX80)) {
+		nv_alert(zx80_file ?
+			"[1][This is a ZX80 program. Switch|to the ZX80 in the Hardware|settings first.][ OK ]" :
+			"[1][This is a ZX81 program. Switch|to the ZX81 in the Hardware|settings first.][ OK ]");
+		return;
+	}
+	if (_dos2unx(path, unx, sizeof(unx)) < 0) strcpy(unx, path);
+	if (access(unx, R_OK)) {
+		nv_alert("[1][That file cannot be read.][ OK ]");
+		return;
+	}
+	atari_file_request_retval = unx;
+	load_file_dialog.method = LOAD_FILE_METHOD_FORCEDLOAD;
+	emulator.autoload = TRUE;
+	emulator_reset();
+	/* the next file selector starts here */
+	strcpy(load_file_dialog.dir, unx);
+	if ((p = strrchr(load_file_dialog.dir, '/')) != NULL) *p = 0;
+}
+
+/* Memory the history server may read (global under MiNT and MagiC) */
+static void *dhst_alloc(long size) {
+	long v;
+	void *p;
+
+	if (Getcookie(0x4D616758L, &v) == C_FOUND ||	/* MagX */
+			Getcookie(0x4D694E54L, &v) == C_FOUND)	/* MiNT */
+		p = (void *)Mxalloc(size, 0x20);		/* readable by all */
+	else
+		p = (void *)Malloc(size);
+	return (long)p > 0 ? p : NULL;
+}
+
+/* A program was loaded: tell the document history of the desktop. path is
+ * the file as sz81 opened it */
+void atari_dhst(const char *path) {
+	static char dos[260], app[260];
+	char cmd[130], tail[130], *s, *base;
+	long id;
+	size_t n;
+	DHSTINFO *di;
+	short msg[8];
+
+	if (Getcookie(0x44485354L, &id) != C_FOUND || id < 0 || (short)id == gl_apid)
+		return;
+	if (_unx2dos(path, dos, sizeof(dos)) < 0) strcpy(dos, path);
+	cmd[0] = 0;
+	shel_read(cmd, tail);
+	if (cmd[0])
+		strcpy(app, cmd);
+	else if (_unx2dos(startdir, app, sizeof(app) - 10) < 0)
+		return;
+	else
+		strcat(app, "\\SZ81.APP");
+	base = strrchr(dos, '\\');
+	base = base ? base + 1 : dos;
+	n = sizeof(*di) + strlen("SZ81") + strlen(app) + strlen(dos) + strlen(base) + 4;
+	if ((di = dhst_alloc((long)n)) == NULL) return;
+	s = (char *)(di + 1);
+	di->appname = s;
+	strcpy(s, "SZ81");
+	s += strlen(s) + 1;
+	di->apppath = s;
+	strcpy(s, app);
+	s += strlen(s) + 1;
+	di->docpath = s;
+	strcpy(s, dos);
+	s += strlen(s) + 1;
+	di->docname = s;
+	strcpy(s, base);
+	msg[0] = (short)DHST_ADD;
+	msg[1] = gl_apid;
+	msg[2] = 0;
+	msg[3] = (short)((unsigned long)di >> 16);
+	msg[4] = (short)(unsigned long)di;
+	msg[5] = msg[6] = msg[7] = 0;
+	if (!appl_write((short)id, 16, msg)) Mfree(di);
+}
+
 /* Called by nv_pump() for every message.
  * A menu choice is only noted here, it is carried out from check_events.
  * On exit: returns TRUE if the message is ours */
@@ -2423,6 +2577,15 @@ static int gem_message(const short *message) {
 	if (message[0] == MN_SELECTED) {
 		menu_pick = message[4];
 		menu_tnormal(menu, message[3], 1);
+		return TRUE;
+	}
+	if (message[0] == AP_DRAGDROP) {
+		drag_drop(message);
+		return TRUE;
+	}
+	if ((unsigned short)message[0] == DHST_ACK) {	/* the server has read it */
+		Mfree((void *)(((unsigned long)(unsigned short)message[3] << 16) |
+			(unsigned short)message[4]));
 		return TRUE;
 	}
 	return window_message(message, kb_handle, kb_draw, kb_close)
@@ -2635,6 +2798,10 @@ void atari_poll(void) {
 	if ((item = menu_pick) != 0) {
 		menu_pick = 0;
 		menu_do(item);
+	}
+	if (drop_pending) {
+		drop_pending = FALSE;
+		open_dropped(drop_path);
 	}
 }
 

@@ -917,6 +917,9 @@ static int load_file_inner(int parameter, int method) {
 						/* Copy fullpath across to the load file dialog as
 						* then we have a record of what was last loaded */
 						strcpy(load_file_dialog.loaded, fullpath);
+						/* the desktop's document history */
+						if (method != LOAD_FILE_METHOD_NAMEDLOAD)
+							atari_dhst(fullpath);
 					}
 					else {
 						// Find the size of the file

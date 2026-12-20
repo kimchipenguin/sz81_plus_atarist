@@ -280,6 +280,7 @@ static void run_command(const char *line) {
 char *atari_file_request_retval;
 
 int atari_aes_available(void) { return 1; }
+void atari_dhst(const char *path) { (void)path; }
 
 char *atari_file_request(const char *title) {
 	(void)title;
