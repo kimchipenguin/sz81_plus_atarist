@@ -157,9 +157,14 @@ HL, DE, BC, F, A = '%d3', '%d4', '%d5', '%d6', '%d7'
 PAIR = {'BC': BC, 'DE': DE, 'HL': HL}
 
 
-def next_op():
-    """end of every op: d1 holds its tstates"""
-    ins('adda.w %d1,%a1')
+def next_op(ts=None):
+    """end of every op: d1 holds its tstates (IN/OUT read d1 of the op
+    before, so d1 is set on every path). ts = the constant when known:
+    addq.w to An is 4 cycles, adda.w d1,a1 is 8"""
+    if ts is not None and 1 <= ts <= 8:
+        ins('addq.w #%d,%%a1' % ts)
+    else:
+        ins('adda.w %d1,%a1')
     ins('cmpa.w %a2,%a1')
     ins('blt.s 9f')
     ins('jmp z_slow')
@@ -174,7 +179,7 @@ def next_op():
 
 def finish(ts):
     ins('moveq #%d,%%d1' % ts)
-    next_op()
+    next_op(ts)
 
 
 def force_slow():

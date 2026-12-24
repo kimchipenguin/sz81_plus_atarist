@@ -64,6 +64,14 @@ z_step_exit:
 	rts
 
 z_setup:
+	clr.l	z_rtkey
+	clr.l	z_rtkey+4
+	clr.l	z_rtkey+8
+	clr.l	z_rtkey+12
+	clr.l	z_rtkey+16
+	clr.l	z_rtkey+20
+	clr.l	z_rtkey+24
+	clr.l	z_rtkey+28
 	move.l	_mem,%a5
 	lea	z_tab,%a6
 	lea	z_tab_main,%a4
@@ -442,6 +450,7 @@ z_dispnop:
 	moveq	#0,%d0
 	move.b	_i,%d0
 	clr.w	z_binv
+	clr.b	z_tabok
 	cmp.b	#0x20,%d0
 	bcs.s	5f
 	cmp.b	#0x40,%d0
@@ -463,9 +472,9 @@ z_dispnop:
 5:	| QS UDG: I = 1Eh or 1Fh reads 1E00h-1FFFh, which the UDG RAM
 	| replaces (8400h-85FFh, inverse 8600h-87FFh)
 	tst.b	_UDGEnabled
-	beq.s	7f
+	beq.s	z_dt7
 	cmp.b	#0x1e,%d0
-	bcs.s	7f
+	bcs.s	z_dt7
 	movem.l	%d1/%a0-%a1,-(%sp)
 	jsr	_udg_mem
 	movem.l	(%sp)+,%d1/%a0-%a1
@@ -485,6 +494,8 @@ z_dispnop:
 	move.l	%d0,z_bbase
 	move.w	#-1,z_binv
 	bra.s	8f
+z_dt7:	| ROM characters (I below 20h): the burst may use a table by op
+	st	z_tabok
 7:	and.b	#0xfe,%d0
 	lsl.w	#8,%d0
 	add.l	%a5,%d0
@@ -538,6 +549,10 @@ z_dispnop:
 	bne	z_chroma
 	tst.w	z_binv
 	bmi	z_wburst
+	tst.b	z_tabok
+	beq.s	z_burst
+	bsr	z_rowtab
+	bra	z_tburst
 z_burst:
 	move.b	(%a3),%d2
 	btst	#6,%d2
@@ -624,6 +639,92 @@ z_burst_done:
 	bge	z_slow
 	move.l	%d1,_z_lastts
 	bra	z_top
+
+| ROM characters, one table of 256 bytes by op for each row of the
+| character: the byte to show, inverse already applied (ops with bit 6
+| clear). a6 = the characters at the row; returns a6 = the table. The
+| tables are kept while the ROM stays (z_setup forgets them), keyed by the
+| address of the row. Uses d0, d2, d7.
+z_rowtab:
+	move.l	%a3,-(%sp)
+	move.l	_rowcounter,%d0
+	lea	z_rtkey,%a3
+	move.w	%d0,%d7
+	lsl.w	#2,%d7
+	lsl.w	#8,%d0
+	cmpa.l	(%a3,%d7.w),%a6
+	bne.s	2f
+	lea	z_rtab,%a6
+	adda.w	%d0,%a6
+	move.l	(%sp)+,%a3
+	rts
+2:	move.l	%a6,(%a3,%d7.w)
+	lea	z_rtab,%a3
+	adda.w	%d0,%a3
+	moveq	#0,%d0
+3:	move.b	(%a6),%d2
+	addq.l	#8,%a6
+	move.b	%d2,(%a3,%d0.w)
+	not.b	%d2
+	move.w	%d0,%d7
+	add.w	#128,%d7
+	move.b	%d2,(%a3,%d7.w)
+	addq.w	#1,%d0
+	cmp.w	#64,%d0
+	bne.s	3b
+	move.l	%a3,%a6
+	move.l	(%sp)+,%a3
+	rts
+
+| The burst with that table, in three runs: the steps before the window
+| (d4), in it (d5) and after it (d1). Each stops before an op with bit 6.
+z_tburst:
+	moveq	#0,%d2
+	cmp.w	%d1,%d4
+	bls.s	1f
+	move.w	%d1,%d4
+1:	sub.w	%d4,%d1
+	cmp.w	%d1,%d5
+	bls.s	2f
+	move.w	%d1,%d5
+2:	sub.w	%d5,%d1
+	subq.w	#1,%d4
+	bmi.s	4f
+3:	move.b	(%a3)+,%d2
+	btst	#6,%d2
+	dbne	%d4,3b
+	bne.s	z_tb_stop
+4:	subq.w	#1,%d5
+	bmi.s	7f
+	tst.w	%d3
+	bne.s	6f
+5:	move.b	(%a3)+,%d2
+	btst	#6,%d2
+	bne.s	z_tb_stop
+	move.b	(%a6,%d2.w),(%a4)+
+	dbra	%d5,5b
+	bra.s	7f
+6:	move.b	(%a3)+,%d2
+	btst	#6,%d2
+	bne.s	z_tb_stop
+	moveq	#0,%d0
+	move.b	(%a6,%d2.w),%d0
+	ror.w	%d3,%d0
+	move.w	%d0,%d7
+	or.b	%d0,(%a4)+
+	lsr.w	#8,%d7
+	move.b	%d7,(%a4)
+	dbra	%d5,6b
+7:	subq.w	#1,%d1
+	bmi.s	9f
+8:	move.b	(%a3)+,%d2
+	btst	#6,%d2
+	dbne	%d1,8b
+	bne.s	z_tb_stop
+9:	bra	z_burst_end
+z_tb_stop:
+	subq.l	#1,%a3
+	bra	z_burst_end
 
 | Chroma: the pictures are byte aligned (a4 pixels, a2 colours, no
 | shifting), and each byte's colour comes from mem[pc] (attribute file,
@@ -1387,6 +1488,10 @@ z_reload:
 z_tbase:	.ds.l	1
 z_tleft:	.ds.l	1		| TSMAX - z_tbase
 z_bbase:	.ds.l	1		| display burst: the table
+z_rtkey:	.ds.l	8		| the row tables' keys (0: none)
+z_rtab:		.ds.b	2048		| the row tables
+z_tabok:	.ds.b	1		| the burst may use a row table
+	.even
 z_binv:		.ds.w	1		| its offset for inverse, -1: WRX
 z_rxbase:	.ds.l	1
 z_bc2:		.ds.w	1
