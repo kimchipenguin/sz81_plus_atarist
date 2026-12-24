@@ -18,10 +18,16 @@
 | Only instructions and addressing modes that the 68000 and ColdFire share
 | are used, so the same source serves the FireBee build.
 
+SC_CTRL		= 0x1d
+SC_LSHIFT	= 0x2a
+SC_RSHIFT	= 0x36
+SC_ALT		= 0x38
+SC_CAPS		= 0x3a
+
 	.text
 	.even
 	.globl	_ikbd_hook_start, _ikbd_hook_end, _ikbd_hook_old
-	.globl	_ikbd_hook_handler, _ikbd_hook_down, _ikbd_hook_hit
+	.globl	_ikbd_hook_handler, _ikbd_hook_down, _ikbd_hook_hit, _ikbd_hook_own
 	.globl	_ikbd_hook_joy_old, _ikbd_hook_joy_handler, _ikbd_hook_joy
 
 _ikbd_hook_start:
@@ -44,6 +50,31 @@ _ikbd_hook_handler:
 	beq.s	2f
 	lea	_ikbd_hook_hit(%pc),%a1
 	move.b	%d2,(%a1,%d1.l)		| hit[key]: pressed since sz81 looked
+	| In full screen the AES is locked, and key presses that reach
+	| FreeMiNT + XaAES then freeze the machine sooner or later: they stay
+	| here. The modifiers, everything pressed with Control and Alternate
+	| (reset) and all releases are still passed on.
+	lea	_ikbd_hook_own(%pc),%a1
+	tst.b	(%a1)
+	beq.s	2f
+	cmp.b	#SC_CTRL,%d1
+	beq.s	2f
+	cmp.b	#SC_LSHIFT,%d1
+	beq.s	2f
+	cmp.b	#SC_RSHIFT,%d1
+	beq.s	2f
+	cmp.b	#SC_ALT,%d1
+	beq.s	2f
+	cmp.b	#SC_CAPS,%d1
+	beq.s	2f
+	lea	_ikbd_hook_down(%pc),%a1
+	tst.b	SC_CTRL(%a1)
+	beq.s	3f
+	tst.b	SC_ALT(%a1)
+	bne.s	2f
+3:	movem.l	(%sp),%d1-%d2/%a1
+	lea	12(%sp),%sp
+	rts				| kept
 2:	movem.l	(%sp),%d1-%d2/%a1
 	lea	12(%sp),%sp
 	move.l	_ikbd_hook_old(%pc),-(%sp)	| chain: rts jumps to the old handler
@@ -74,6 +105,8 @@ _ikbd_hook_down:
 	.space	128
 _ikbd_hook_hit:
 	.space	128
+_ikbd_hook_own:
+	.byte	0
 	.even
 _ikbd_hook_end:
 

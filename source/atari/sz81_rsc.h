@@ -23,11 +23,12 @@
 #define M_VIEWBOX        27
 #define M_INVERT         28
 #define M_KEYBOARD       29
-#define M_OPTBOX         30
-#define M_HARDWARE       31
-#define M_SOUND          32
-#define M_GUIOPTS        33
-#define M_JOYSTICK       34
+#define M_FULLSCREEN     30
+#define M_OPTBOX         31
+#define M_HARDWARE       32
+#define M_SOUND          33
+#define M_GUIOPTS        34
+#define M_JOYSTICK       35
 
 #define T_SETTINGS       1    /* tree */
 #define ST_TITLE         1

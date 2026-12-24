@@ -34,7 +34,7 @@
 #include "native.h"
 
 /* Version of the Atari port, shown in the About window */
-#define ATARI_VERSION "1.0"
+#define ATARI_VERSION "1.5"
 
 char *atari_file_request_retval = NULL;
 
@@ -62,6 +62,7 @@ static char *rs(int i) {
 }
 
 static int rs_alert(int i) {
+	nv_fullscreen_pause();		/* no alert over a locked screen */
 	atari_sound_hush();		/* nothing polls while it is up */
 	return form_alert(1, rs(i));
 }
@@ -82,7 +83,7 @@ static int rs_alert(int i) {
  * bombs under plain TOS). */
 
 extern char ikbd_hook_start[], ikbd_hook_end[], ikbd_hook_old[];
-extern char ikbd_hook_handler[], ikbd_hook_down[], ikbd_hook_hit[];
+extern char ikbd_hook_handler[], ikbd_hook_down[], ikbd_hook_hit[], ikbd_hook_own[];
 extern char ikbd_hook_joy_old[], ikbd_hook_joy_handler[], ikbd_hook_joy[];
 extern long ikbd_term_old;
 void ikbd_term_stub(void);
@@ -100,7 +101,7 @@ long ikbd_remove_super(void);
 #define SC_ENTER  0x72
 
 static char *hook_mem;			/* copy of the handler block */
-static volatile unsigned char *kdown, *khit, *kjoy;
+static volatile unsigned char *kdown, *khit, *kjoy, *kown;
 static long *kbdvec, *joyvec;
 static long hook_handler, joy_handler;	/* our handlers in hook_mem */
 static int hook_active, joy_active, term_hooked, mint;
@@ -274,6 +275,8 @@ static int ikbd_install(void) {
 	khit = (volatile unsigned char *)(hook_mem + HOOK_OFF(ikbd_hook_hit));
 	memset((void *)kdown, 0, 128);
 	memset((void *)khit, 0, 128);
+	kown = (volatile unsigned char *)(hook_mem + HOOK_OFF(ikbd_hook_own));
+	*kown = 0;
 	kjoy = (volatile unsigned char *)(hook_mem + HOOK_OFF(ikbd_hook_joy));
 	*kjoy = 0;
 	hook_handler = (long)(hook_mem + HOOK_OFF(ikbd_hook_handler));
@@ -909,6 +912,7 @@ static int vdi_open(void) {
 static void kb_open(void) {
 	GRECT desk, outer;
 
+	nv_fullscreen_pause();
 	if (kb_handle >= 0) {
 		wind_set(kb_handle, WF_TOP, 0, 0, 0, 0);
 		return;
@@ -1387,6 +1391,7 @@ static void ab_close(void) {
 static void ab_open(void) {
 	GRECT desk, outer;
 
+	nv_fullscreen_pause();
 	if (ab_handle >= 0) {
 		wind_set(ab_handle, WF_TOP, 0, 0, 0, 0);
 		return;
@@ -2175,6 +2180,7 @@ static int st_exit(WDIALOG *wd, short obj) {
 
 /* Opens the dialog on a page, or shows the page if it is open */
 static void dlg_open(int page) {
+	nv_fullscreen_pause();
 	if (st_is_open()) {
 		wind_set(st_wd->win_handle, WF_TOP, 0, 0, 0, 0);
 		if (page != st_tabs.active) {
@@ -2308,6 +2314,7 @@ int atari_sstate_dialog(int mode) {
 	int i;
 
 	if (!menu_shown) return FALSE;
+	nv_fullscreen_pause();
 	if (ss_open) {			/* open already: to the front */
 		wind_set(ss_wd->win_handle, WF_TOP, 0, 0, 0, 0);
 		return TRUE;
@@ -2398,6 +2405,7 @@ static const struct {
 	{ KEY_t, M_SCREENSHOT },
 	{ KEY_q, M_QUIT },
 	{ KEY_k, M_KEYBOARD },
+	{ KEY_f, M_FULLSCREEN },
 };
 
 /* The bar spans the whole screen */
@@ -2626,6 +2634,105 @@ static void menu_update_checks(void) {
 
 static void menu_do(int item);
 
+/***************************************************************************
+ * Full screen                                                             *
+ ***************************************************************************/
+/* The picture on the whole screen, AES locked as SDL's GEM driver does
+ * (native_gem.c). Key presses stay in the IKBD hook meanwhile (the
+ * lesson of the SDL ports: with the AES locked, FreeMiNT + XaAES freeze
+ * when presses reach them). The icon bar of the old sz81 comes down from
+ * the top edge of the screen for what needs the mouse; the dialogs, the
+ * selector and the alerts need the AES, so the program is a window for
+ * their time (nv_fullscreen_pause) and returns to full screen after them */
+
+static void fs_exit(void) {
+	nv_fullscreen_set(FALSE);
+}
+
+static void fs_lock_cb(int locked) {
+	if (locked < 0) {		/* let go: the menu bar was painted over */
+		if (menu_shown) {
+			menu_bar(menu, MENU_REMOVE);
+			menu_bar(menu, MENU_INSTALL);
+		}
+		return;
+	}
+	if (kown) *kown = locked ? 1 : 0;
+}
+
+static int gem_ui_open(void) {
+	return kb_handle >= 0 || ab_handle >= 0 || dlg_any_open();
+}
+
+static void fullscreen_toggle(void) {
+	if (nv_fullscreen_wanted()) {
+		nv_fullscreen_set(FALSE);
+		mouse_flush();
+		ikbd_resync();
+		return;
+	}
+	if (kb_handle >= 0) kb_close();
+	if (ab_handle >= 0) ab_close();
+	if (dlg_any_open()) return;		/* after the dialog */
+	nv_fullscreen_set(TRUE);
+	mouse_flush();
+	ikbd_resync();
+}
+
+/* Called every frame: back to full screen once the AES is free again, the
+ * pointer, the icon bar and its clicks */
+static void fs_poll(void) {
+	static short last_x = -1, last_y = -1;
+	static unsigned long moved;
+	unsigned long now = atari_ticks();
+	int inside, id;
+
+	if (nv_fullscreen_wanted() && !nv_fullscreen_active() && !gem_ui_open()) {
+		nv_fullscreen_resume();
+		mouse_flush();
+		ikbd_resync();
+	}
+	if (!nv_fullscreen_active()) return;
+#ifdef FS_TEST
+	if (kdown && kdown[0x52]) {		/* Insert: pointer at the top, Delete: click on "options" */
+		short x;
+
+		mouse_y = 0;
+		for (x = 0; x < 1024; x++)
+			if (nv_bar_hit(x, 0, &inside) == BAR_OPTIONS) {
+				mouse_x = x;
+				break;
+			}
+		mouse_click = kdown[0x53] ? TRUE : FALSE;
+	}
+#endif
+	if (mouse_x != last_x || mouse_y != last_y || mouse_b) {
+		last_x = mouse_x;
+		last_y = mouse_y;
+		moved = now;
+		nv_cursor(TRUE);
+	} else if (!nv_bar_shown() && now - moved > 2000) {
+		nv_cursor(FALSE);
+	}
+	if (!nv_bar_shown()) {
+		if (mouse_y <= 1) nv_bar_show(TRUE);
+		return;
+	}
+	id = nv_bar_hit(mouse_x, mouse_y, &inside);
+	if (!inside) {
+		nv_bar_show(FALSE);
+		return;
+	}
+	nv_bar_refresh();
+	if (mouse_click && id >= 0) {
+		static const int items[BAR_COUNT] = { M_QUIT, M_RESET, M_INVERT,
+			M_SAVESTATE, M_LOADSTATE, M_OPEN, M_HARDWARE, M_FULLSCREEN };
+
+		mouse_click = FALSE;
+		menu_pick = items[id];
+	}
+}
+
 /* F1 and F2, which sz81 otherwise uses for its own keyboard and options */
 void atari_function_key(int sym) {
 	menu_pick = sym == KEY_F1 ? M_KEYBOARD : M_HARDWARE;
@@ -2687,6 +2794,9 @@ static void menu_do(int item) {
 			break;
 		case M_JOYSTICK:
 			dlg_open(PAGE_JOY);
+			break;
+		case M_FULLSCREEN:
+			fullscreen_toggle();
 			break;
 		case M_KEYBOARD:
 			if (kb_handle >= 0) kb_close();
@@ -2772,7 +2882,11 @@ static void gem_init(void) {
 	}
 	nv_set_message_hook(gem_message);
 	nv_set_button_hook(button_hook);
+	nv_set_fullscreen_hook(fs_lock_cb);
 	ikbd_install();
+	/* Registered after the hook's removal, so it runs before it: the
+	 * screen is let go while the keys are still ours */
+	atexit(fs_exit);
 	js_defaults();
 }
 
@@ -2789,6 +2903,7 @@ void atari_poll(void) {
 	if (hook_active) ikbd_pump();
 	kb_check_machine();
 	mouse_poll();
+	fs_poll();
 	kb_poll();
 	ab_poll();
 	dlg_poll();
@@ -2817,6 +2932,7 @@ char *atari_file_request(const char *title) {
 	short button = 0, ok;
 	InputEvent event;
 
+	nv_fullscreen_pause();
 	/* fsel wants a DOS path ending in a wildcard */
 	if (_unx2dos(load_file_dialog.dir, path, sizeof(path) - 8) < 0)
 		strcpy(path, load_file_dialog.dir);

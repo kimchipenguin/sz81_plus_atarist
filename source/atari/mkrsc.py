@@ -111,9 +111,10 @@ def menu_tree():
                 item('M_RESET', 'Reset...', '', 7, FILE_W),
                 item('M_QUIT', 'Quit', '^Q', 8, FILE_W),
             ]),
-            obj('M_VIEWBOX', G_BOX, NONE, NORMAL, 0x00FF1100, 14, 0, VIEW_W, 2, [
+            obj('M_VIEWBOX', G_BOX, NONE, NORMAL, 0x00FF1100, 14, 0, VIEW_W, 3, [
                 item('M_INVERT', 'Invert', '', 0, VIEW_W),
                 item('M_KEYBOARD', 'Keyboard', '^K', 1, VIEW_W),
+                item('M_FULLSCREEN', 'Full screen', '^F', 2, VIEW_W),
             ]),
             obj('M_OPTBOX', G_BOX, NONE, NORMAL, 0x00FF1100, 20, 0, OPT_W, 4, [
                 item('M_HARDWARE', 'Hardware...', '', 0, OPT_W),

@@ -121,6 +121,7 @@
 #define LOCAL_PROGRM_DIR "progrm"
 
 #define IMG_WM_ICON "sz81.bmp"
+#define IMG_ICONS "sz81icons.bmp"
 
 #define ROM_ZX80 "zx80.rom"
 #define ROM_ZX81 "zx81.rom"

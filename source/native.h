@@ -23,6 +23,33 @@ void nv_set_message_hook(int (*hook)(const short *message));
 void nv_set_button_hook(void (*hook)(short x, short y, short state,
 	short kstate, short clicks));
 void nv_alert(const char *text);	/* a GEM alert, one button */
+
+/* Full screen: the window is closed and the AES locked (as SDL's GEM
+ * driver does), the picture is centred on a black screen, as large as a
+ * whole zoom factor allows (a screen with fewer rows than the picture
+ * shows its middle). Nothing of the AES can be drawn while it lasts: before
+ * an alert, a selector or a window dialog atari.c calls nv_fullscreen_pause(),
+ * and after them nv_fullscreen_resume() */
+int nv_fullscreen_active(void);		/* the screen is ours now */
+int nv_fullscreen_wanted(void);		/* active, or paused for a dialog */
+void nv_fullscreen_set(int want);	/* on or off, at once */
+void nv_fullscreen_pause(void);		/* leaves the screen (a window again) */
+void nv_fullscreen_resume(void);	/* takes it again, if it is wanted */
+/* atari.c's: called with TRUE after the AES got locked, FALSE before it is
+ * let go, and -1 after it was (the menu bar has to be put up again) */
+void nv_set_fullscreen_hook(void (*hook)(int locked));
+void nv_cursor(int show);		/* the mouse pointer, in full screen */
+
+/* The icon bar at the top of the full screen, for what its icons do
+ * (the old sz81's control bar) */
+enum { BAR_EXIT, BAR_RESET, BAR_INVERT, BAR_SAVE, BAR_LOAD, BAR_FILE,
+	BAR_OPTIONS, BAR_WINDOW, BAR_COUNT };
+void nv_bar_show(int show);
+int nv_bar_shown(void);
+/* Which icon is at x, y (-1: none); inside is set when the point is in the
+ * bar or just below it */
+int nv_bar_hit(short x, short y, int *inside);
+void nv_bar_refresh(void);		/* the inverse icon follows the setting */
 void nv_exit(void);
 
 /* atari.c: the GEM side of the keys sz81 uses itself (F1, F2) */

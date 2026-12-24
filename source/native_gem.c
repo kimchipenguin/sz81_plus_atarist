@@ -32,6 +32,16 @@ static int pic_w, pic_h, pic_scale, pic_stride, zoom_words, shown_valid;
 static unsigned long pic_ink, pic_paper;
 static short pens[2];
 
+/* full screen (see native.h) */
+static short scr_w, scr_h;
+static int fs_on, fs_want, cursor_off;
+static GRECT fs_pic, fs_scr, fs_desk, win_saved;
+static void (*fs_hook)(int locked);
+static PIC bar_icons;			/* the old sz81's icon bar, 14 icons */
+static short bar_pen[256];
+static int bar_pen_set, bar_vis, bar_inv, bar_s = 1;
+static GRECT bar_box;
+
 static unsigned short wide2[256];
 static unsigned long wide3[256];
 
@@ -86,6 +96,8 @@ int nv_init(void) {
 	work_in[10] = 2;
 	v_opnvwk(work_in, &vh, work_out);
 	if (!vh) return FALSE;
+	scr_w = work_out[0] + 1;
+	scr_h = work_out[1] + 1;
 	vq_extnd(vh, 1, ext);
 	planes = ext[4];
 	graf_mouse(ARROW, NULL);
@@ -102,6 +114,10 @@ int nv_init(void) {
 		strcatdelimiter(path);
 		strcat(path, IMG_WM_ICON);
 		if (pic_load_bmp8(path, &icon)) memset(&icon, 0, sizeof(icon));
+		snprintf(path, sizeof(path), "%s", PACKAGE_DATA_DIR);
+		strcatdelimiter(path);
+		strcat(path, IMG_ICONS);
+		if (pic_load_bmp8(path, &bar_icons)) memset(&bar_icons, 0, sizeof(bar_icons));
 	}
 	return TRUE;
 }
@@ -135,6 +151,11 @@ int nv_open_window(int width, int height, int scale) {
 	wind_calc_grect(WC_BORDER, gadgets, &w, &b);
 	b.g_x = snapped_x(b.g_x < d.g_x ? d.g_x : b.g_x);
 	if (b.g_y < d.g_y) b.g_y = d.g_y;
+	if (fs_on) {			/* the window is closed: for later */
+		win_saved = b;
+		shown_valid = 0;
+		return TRUE;
+	}
 	if (win >= 0 && iconified) {	/* the size changed: open up again */
 		wind_set_grect(win, WF_UNICONIFY, &b);
 		iconified = 0;
@@ -387,11 +408,104 @@ static void paint_chroma(const GRECT *r, const GRECT *work, MFDB *src, MFDB *scr
 	}
 }
 
+/* The picture part pic (clipped, in the screen) of the zoomed picture
+ * that has its corner at work's */
+static void draw_pic(const GRECT *pic, const GRECT *work, MFDB *src, MFDB *screen) {
+	short pxy[8];
+
+	if (in_colour) {
+		paint_chroma(pic, work, src, screen);
+		return;
+	}
+	pxy[0] = pic->g_x - work->g_x; pxy[1] = pic->g_y - work->g_y;
+	pxy[2] = pxy[0] + pic->g_w - 1; pxy[3] = pxy[1] + pic->g_h - 1;
+	pxy[4] = pic->g_x; pxy[5] = pic->g_y;
+	pxy[6] = pic->g_x + pic->g_w - 1; pxy[7] = pic->g_y + pic->g_h - 1;
+	vrt_cpyfm(vh, MD_REPLACE, pxy, src, screen, pens);
+}
+
+/* What is left of r when b is taken out: up to four rectangles */
+static int minus(const GRECT *r, const GRECT *b, GRECT out[4]) {
+	GRECT in = *r;
+	int n = 0;
+
+	if (!clip(&in, b)) {
+		out[0] = *r;
+		return 1;
+	}
+	if (in.g_y > r->g_y) {		/* above */
+		out[n] = *r;
+		out[n].g_h = in.g_y - r->g_y;
+		n++;
+	}
+	if (in.g_y + in.g_h < r->g_y + r->g_h) {	/* below */
+		out[n] = *r;
+		out[n].g_y = in.g_y + in.g_h;
+		out[n].g_h = r->g_y + r->g_h - out[n].g_y;
+		n++;
+	}
+	if (in.g_x > r->g_x) {		/* left */
+		out[n].g_x = r->g_x;
+		out[n].g_y = in.g_y;
+		out[n].g_w = in.g_x - r->g_x;
+		out[n].g_h = in.g_h;
+		n++;
+	}
+	if (in.g_x + in.g_w < r->g_x + r->g_w) {	/* right */
+		out[n].g_x = in.g_x + in.g_w;
+		out[n].g_y = in.g_y;
+		out[n].g_w = r->g_x + r->g_w - out[n].g_x;
+		out[n].g_h = in.g_h;
+		n++;
+	}
+	return n;
+}
+
+static void fill_black(const GRECT *r) {
+	short pxy[4];
+
+	pxy[0] = r->g_x; pxy[1] = r->g_y;
+	pxy[2] = r->g_x + r->g_w - 1; pxy[3] = r->g_y + r->g_h - 1;
+	vswr_mode(vh, MD_REPLACE);
+	vsf_interior(vh, FIS_SOLID);
+	vsf_perimeter(vh, 0);
+	vsf_color(vh, G_BLACK);
+	vr_recfl(vh, pxy);
+}
+
+/* Full screen: what of dirty is in the picture, with black around it and
+ * the icon bar (if it is up) left alone */
+static void paint_fs(const GRECT *dirty, MFDB *src, MFDB *screen) {
+	GRECT r = *dirty, part[4], pic;
+	int n, i;
+
+	if (!clip(&r, &fs_scr)) return;
+	if (bar_vis) {
+		n = minus(&r, &bar_box, part);
+	} else {
+		part[0] = r;
+		n = 1;
+	}
+	graf_mouse(M_OFF, NULL);
+	for (i = 0; i < n; i++) {
+		GRECT in;
+
+		pic = fs_pic;
+		pic.g_w = src->fd_w;
+		pic.g_h = src->fd_h;
+		in = pic;
+		/* black where the picture does not reach */
+		if (!clip(&in, &part[i]) || in.g_w != part[i].g_w || in.g_h != part[i].g_h)
+			fill_black(&part[i]);
+		if (clip(&pic, &part[i])) draw_pic(&pic, &fs_pic, src, screen);
+	}
+	graf_mouse(M_ON, NULL);
+}
+
 /* Draws what of dirty (screen pixels) shows of the window */
 static void paint(const GRECT *dirty) {
 	GRECT work, desk, r, pic;
 	MFDB src, screen;
-	short pxy[8];
 
 	if (win < 0 || (!zoomed && !iconified)) return;
 	memset(&screen, 0, sizeof(screen));
@@ -401,6 +515,10 @@ static void paint(const GRECT *dirty) {
 	src.fd_h = pic_h * pic_scale;
 	src.fd_wdwidth = zoom_words;
 	src.fd_nplanes = 1;
+	if (fs_on) {
+		if (zoomed) paint_fs(dirty, &src, &screen);
+		return;
+	}
 	wind_update(BEG_UPDATE);
 	graf_mouse(M_OFF, NULL);
 	wind_get_grect(0, WF_WORKXYWH, &desk);
@@ -413,16 +531,7 @@ static void paint(const GRECT *dirty) {
 			if (clip(&r, dirty) && clip(&r, &desk) && clip(&r, &work))
 				paint_icon(&work, &r);
 		} else if (clip(&r, dirty) && clip(&r, &desk) && clip(&pic, &r)) {
-			if (in_colour) {
-				paint_chroma(&pic, &work, &src, &screen);
-				wind_get_grect(win, WF_NEXTXYWH, &r);
-				continue;
-			}
-			pxy[0] = pic.g_x - work.g_x; pxy[1] = pic.g_y - work.g_y;
-			pxy[2] = pxy[0] + pic.g_w - 1; pxy[3] = pxy[1] + pic.g_h - 1;
-			pxy[4] = pic.g_x; pxy[5] = pic.g_y;
-			pxy[6] = pic.g_x + pic.g_w - 1; pxy[7] = pic.g_y + pic.g_h - 1;
-			vrt_cpyfm(vh, MD_REPLACE, pxy, &src, &screen, pens);
+			draw_pic(&pic, &work, &src, &screen);
 		}
 		wind_get_grect(win, WF_NEXTXYWH, &r);
 	}
@@ -434,12 +543,247 @@ static void paint_rows(int y0, int y1) {
 	GRECT work, r;
 
 	if (iconified) return;		/* it keeps its icon */
-	wind_get_grect(win, WF_WORKXYWH, &work);
+	if (fs_on)
+		work = fs_pic;
+	else
+		wind_get_grect(win, WF_WORKXYWH, &work);
 	r.g_x = work.g_x;
 	r.g_w = pic_w * pic_scale;
 	r.g_y = work.g_y + y0 * pic_scale;
 	r.g_h = (y1 - y0) * pic_scale;
 	paint(&r);
+}
+
+/* ------------------------------------------------------------ full screen */
+
+/* The zoom factor and place of the picture on the screen: as large as a
+ * whole factor allows (at most 3), in the middle, with its left edge on a
+ * word boundary; a screen with fewer rows than the picture shows its
+ * middle */
+static int fs_layout(int width, int height) {
+	int s = 3;
+
+	while (s > 1 && (width * s > scr_w || height * s > scr_h)) s--;
+	fs_pic.g_w = width * s;
+	fs_pic.g_h = height * s;
+	fs_pic.g_x = ((scr_w - fs_pic.g_w) / 2) & ~15;
+	fs_pic.g_y = (scr_h - fs_pic.g_h) / 2;
+	return s;
+}
+
+static int fs_enter(void) {
+	if (fs_on || win < 0 || iconified || !pic_w) return FALSE;
+	wind_get_grect(win, WF_CURRXYWH, &win_saved);
+	wind_close(win);
+	fs_scr.g_x = 0; fs_scr.g_y = 0; fs_scr.g_w = scr_w; fs_scr.g_h = scr_h;
+	fs_desk = fs_scr;
+	/* As SDL's GEM driver: the AES is locked (the menu bar is ours and
+	 * keeps us in front), and the screen is reserved */
+	wind_update(BEG_UPDATE);
+	wind_update(BEG_MCTRL);
+	form_dial(FMD_START, 0, 0, 0, 0, fs_desk.g_x, fs_desk.g_y, fs_desk.g_w, fs_desk.g_h);
+	fs_on = TRUE;
+	if (fs_hook) fs_hook(TRUE);
+	graf_mouse(ARROW, NULL);
+	graf_mouse(M_OFF, NULL);
+	fill_black(&fs_scr);
+	graf_mouse(M_ON, NULL);
+	cursor_off = FALSE;
+	bar_vis = FALSE;
+	shown_valid = 0;
+	return TRUE;
+}
+
+static void fs_leave(void) {
+	if (!fs_on) return;
+	/* The keys go back to the AES while it is still locked and quiet */
+	if (fs_hook) fs_hook(FALSE);
+	if (cursor_off) graf_mouse(M_ON, NULL);
+	cursor_off = FALSE;
+	bar_vis = FALSE;
+	/* Restore the screen: the AES redraws everything */
+	form_dial(FMD_FINISH, 0, 0, 0, 0, fs_desk.g_x, fs_desk.g_y, fs_desk.g_w, fs_desk.g_h);
+	wind_update(END_MCTRL);
+	wind_update(END_UPDATE);
+	fs_on = FALSE;
+	if (fs_hook) fs_hook(-1);		/* the menu bar again */
+	wind_open_grect(win, &win_saved);
+	shown_valid = 0;
+}
+
+int nv_fullscreen_active(void) { return fs_on; }
+int nv_fullscreen_wanted(void) { return fs_want; }
+
+void nv_set_fullscreen_hook(void (*hook)(int locked)) {
+	fs_hook = hook;
+}
+
+void nv_fullscreen_pause(void) {
+	fs_leave();
+}
+
+void nv_fullscreen_resume(void) {
+	if (fs_want && !fs_on && !fs_enter()) fs_want = FALSE;
+}
+
+void nv_fullscreen_set(int want) {
+	fs_want = want ? TRUE : FALSE;
+	if (fs_want)
+		nv_fullscreen_resume();
+	else
+		fs_leave();
+}
+
+void nv_cursor(int show) {
+	if (!fs_on) return;
+	if (show && cursor_off) {
+		graf_mouse(M_ON, NULL);
+		cursor_off = FALSE;
+	} else if (!show && !cursor_off) {
+		graf_mouse(M_OFF, NULL);
+		cursor_off = TRUE;
+	}
+}
+
+/* ------------------------------------------------------------ the icon bar */
+
+/* The old sz81's control bar: icons 16 x 16 from data/sz81icons.bmp, side
+ * by side on black, in the middle of the top edge of the screen, in groups.
+ * The last one, to the window, is drawn here */
+#define BAR_ICON_N 14			/* the icons in the bitmap */
+
+static const struct {
+	int id, x;			/* the icon bitmap's column; -1: drawn */
+	int gap;			/* more space in front of it, in 1/3 of an icon */
+} bar_items[BAR_COUNT] = {
+	{ BAR_EXIT, 0, 0 }, { BAR_RESET, 16, 0 },
+	{ BAR_INVERT, 96, 1 },
+	{ BAR_SAVE, 160, 1 }, { BAR_LOAD, 176, 0 }, { BAR_FILE, 192, 0 },
+	{ BAR_OPTIONS, 208, 1 }, { BAR_WINDOW, -1, 0 },
+};
+
+static void bar_slot(int i, int *x) {
+	int k, pos = 0;
+
+	for (k = 0; k <= i; k++)
+		pos += bar_items[k].gap * 6 * bar_s + 18 * bar_s;
+	*x = bar_box.g_x + pos - 18 * bar_s;
+}
+
+static void bar_pens(void) {
+	int i;
+
+	for (i = 0; i < bar_icons.ncolors && i < 18; i++) {
+		unsigned long rgb = (unsigned long)bar_icons.colors[i].r << 16 |
+			(unsigned long)bar_icons.colors[i].g << 8 | bar_icons.colors[i].b;
+
+		if (planes > 8) {
+			bar_pen[i] = 210 + i;
+			own_pen(bar_pen[i], rgb);
+		} else {
+			bar_pen[i] = nearest_of(rgb, planes >= 8 ? 256 : 16);
+		}
+	}
+	bar_pen_set = 1;
+}
+
+static void bar_rect(short x, short y, short w, short h, short pen) {
+	short pxy[4];
+
+	pxy[0] = x; pxy[1] = y; pxy[2] = x + w - 1; pxy[3] = y + h - 1;
+	vsf_color(vh, pen);
+	vr_recfl(vh, pxy);
+}
+
+static void bar_draw_one(int i) {
+	int x, xs = bar_items[i].x, y, run, px;
+	short top = bar_box.g_y + bar_s;
+
+	bar_slot(i, &x);
+	x += bar_s;
+	if (i == BAR_INVERT && emulator.invert) xs = 112;
+	if (xs < 0) {			/* "back to the window": a small window */
+		bar_rect(x, top, 16 * bar_s, 16 * bar_s, G_WHITE);
+		bar_rect(x + 2 * bar_s, top + 5 * bar_s, 12 * bar_s, 9 * bar_s, G_BLACK);
+		return;
+	}
+	if (!bar_icons.pixels) return;
+	for (y = 0; y < 16; y++) {
+		const unsigned char *s = bar_icons.pixels + (long)y * bar_icons.w + xs;
+
+		for (px = 0; px < 16; px += run) {
+			for (run = 1; px + run < 16 && s[px + run] == s[px]; run++)
+				;
+			bar_rect(x + px * bar_s, top + y * bar_s, run * bar_s, bar_s,
+				bar_pen[s[px]]);
+		}
+	}
+}
+
+static void bar_geometry(void) {
+	int x, last = BAR_COUNT - 1;
+
+	bar_s = scr_w >= 640 && scr_h >= 400 ? 2 : 1;
+	bar_box.g_x = 0;
+	bar_slot(last, &x);
+	bar_box.g_w = x + 18 * bar_s;
+	bar_box.g_x = (scr_w - bar_box.g_w) / 2;
+	bar_box.g_y = 0;
+	bar_box.g_h = 18 * bar_s;
+}
+
+static void bar_draw(void) {
+	int i;
+
+	graf_mouse(M_OFF, NULL);
+	vswr_mode(vh, MD_REPLACE);
+	vsf_interior(vh, FIS_SOLID);
+	vsf_perimeter(vh, 0);
+	bar_rect(bar_box.g_x, bar_box.g_y, bar_box.g_w, bar_box.g_h, G_BLACK);
+	for (i = 0; i < BAR_COUNT; i++) bar_draw_one(i);
+	graf_mouse(M_ON, NULL);
+	bar_inv = emulator.invert;
+}
+
+void nv_bar_show(int show) {
+	if (!fs_on || show == bar_vis) return;
+	if (show) {
+		if (!bar_pen_set) bar_pens();
+		bar_geometry();
+		bar_vis = TRUE;
+		bar_draw();
+	} else {
+		bar_vis = FALSE;
+		paint(&bar_box);
+	}
+}
+
+int nv_bar_shown(void) { return bar_vis; }
+
+void nv_bar_refresh(void) {
+	int x;
+
+	if (!bar_vis || bar_inv == emulator.invert) return;
+	bar_inv = emulator.invert;
+	graf_mouse(M_OFF, NULL);
+	bar_slot(BAR_INVERT, &x);
+	bar_rect(x, bar_box.g_y, 18 * bar_s, bar_box.g_h, G_BLACK);
+	bar_draw_one(BAR_INVERT);
+	graf_mouse(M_ON, NULL);
+}
+
+int nv_bar_hit(short x, short y, int *inside) {
+	int i, sx;
+
+	*inside = bar_vis && y < bar_box.g_h + 8 * bar_s;
+	if (!bar_vis || y >= bar_box.g_h || x < bar_box.g_x ||
+			x >= bar_box.g_x + bar_box.g_w)
+		return -1;
+	for (i = 0; i < BAR_COUNT; i++) {
+		bar_slot(i, &sx);
+		if (x >= sx && x < sx + 18 * bar_s) return bar_items[i].id;
+	}
+	return -1;
 }
 
 void nv_picture(const unsigned char *bmp, const unsigned char *chroma,
@@ -448,6 +792,7 @@ void nv_picture(const unsigned char *bmp, const unsigned char *chroma,
 	int y, first = -1, last = 0, all, colour;
 
 	if (scale > 3) scale = 3;
+	if (fs_on) scale = fs_layout(width, height);
 	/* Fewer than 16 colours would merge Chroma's: then black and white */
 	colour = chroma && planes >= 4 && width / 8 <= 1024;
 	if (width != pic_w || height != pic_h || scale != pic_scale || stride != pic_stride) {
@@ -504,6 +849,7 @@ void nv_picture(const unsigned char *bmp, const unsigned char *chroma,
 /* ------------------------------------------------------------ the AES */
 
 void nv_alert(const char *text) {
+	nv_fullscreen_pause();		/* no alert over a locked screen */
 	form_alert(1, text);
 }
 
@@ -515,6 +861,7 @@ void nv_title(const char *t) {
 int nv_focus(void) {
 	short top, d;
 
+	if (fs_on) return TRUE;
 	wind_get(0, WF_TOP, &top, &d, &d, &d);
 	return win >= 0 && top == win;
 }
@@ -578,12 +925,15 @@ void nv_pump(void) {
 
 void nv_exit(void) {
 	if (handle < 0) return;
+	fs_want = FALSE;
+	fs_leave();
 	if (win >= 0) {
 		wind_close(win);
 		wind_delete(win);
 		win = -1;
 	}
 	pic_free(&icon);
+	pic_free(&bar_icons);
 	v_clsvwk(vh);
 	appl_exit();
 	handle = -1;
